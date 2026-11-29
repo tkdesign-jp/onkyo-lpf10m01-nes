@@ -1,0 +1,32 @@
+# === 编译生成文件 ===
+*.o
+*.a
+*.so
+*.so.*
+*.out
+*.elf
+*.bin
+*.map
+*.d
+*.dep
+
+build/
+
+# === IDE / 编辑器配置 ===
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# === 其他目录 ===
+scripts/
+
+# CMake 构建目录
+build/
+CMakeCache.txt
+CMakeFiles/
+cmake_install.cmake
+Makefile

@@ -1,0 +1,9 @@
+このフォルダの中身(2026-11-27)
+
+nesemu      NES のエミュレータ nofrendo(Matthew Conte、GPL)を、nofrendo_nesemu_linux(18650official、GPL-3.0)から
+            ONKYO LPF10M01 向けに移した物
+boing.nes   Boing Ball NES by Brad Smith (rainwarrior)。CC BY 4.0
+            https://github.com/bbbradsmith/boingnes
+croom.nes   Concentration Room by Damian Yerrick。GPL-3.0  https://github.com/pinobatch/croom-nes
+thwaite.nes Thwaite by Damian Yerrick。GPL-3.0  https://github.com/pinobatch/thwaite-nes
+240pee.nes  240p Test Suite (NES) by Damian Yerrick ほか。GPL-2.0  https://github.com/pinobatch/240p-test-mini

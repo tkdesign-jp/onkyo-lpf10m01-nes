@@ -1,0 +1,61 @@
+#!/bin/sh
+
+# ==============================================================================
+# CMake Wrapper Configure Script for RV1103 (Luckfox Pico)
+# ==============================================================================
+
+# 定义交叉编译器前缀 (避免使用绝对路径，依赖系统的 PATH)
+TOOLCHAIN_PREFIX="arm-rockchip830-linux-uclibcgnueabihf-"
+CC="${TOOLCHAIN_PREFIX}gcc"
+CXX="${TOOLCHAIN_PREFIX}g++"
+
+echo "=========================================================="
+echo " Configuring NES Emulator for RV1103 (Luckfox Pico)..."
+echo "=========================================================="
+
+# 1. 检查交叉编译器是否在 PATH 中
+if ! command -v "$CC" >/dev/null 2>&1; then
+    echo "Error: Cross-compiler '$CC' not found in your PATH."
+    echo "Please export your toolchain to PATH first."
+    echo "Example: export PATH=\$PATH:~/luckfox-pico/tools/linux/toolchain/arm-rockchip830-linux-uclibcgnueabihf/bin"
+    exit 1
+fi
+
+echo "Compiler found: $(which $CC)"
+
+# 2. 准备构建目录
+BUILD_DIR="build"
+if [ ! -d "$BUILD_DIR" ]; then
+    mkdir -p "$BUILD_DIR"
+    echo "Created build directory: $BUILD_DIR"
+else
+    echo "Build directory '$BUILD_DIR' already exists. Cleaning CMake cache..."
+    # 清理缓存以防之前用本地 x86 编译器生成过缓存
+    rm -rf "$BUILD_DIR/CMakeCache.txt" "$BUILD_DIR/CMakeFiles"
+fi
+
+# 3. 进入构建目录并执行 CMake 生成 Makefile
+cd "$BUILD_DIR" || exit 1
+
+# 传递交叉编译参数给 CMake
+cmake .. \
+    -DCMAKE_SYSTEM_NAME=Linux \
+    -DCMAKE_SYSTEM_PROCESSOR=arm \
+    -DCMAKE_C_COMPILER="$CC" \
+    -DCMAKE_CXX_COMPILER="$CXX" \
+    -DCMAKE_BUILD_TYPE=Release
+
+# 4. 检查生成结果
+if [ $? -eq 0 ]; then
+    echo "=========================================================="
+    echo " Configuration successful!"
+    echo " You can now compile the emulator by running:"
+    echo "   cd build && make -j\$(nproc)"
+    echo "=========================================================="
+else
+    echo "=========================================================="
+    echo " Configuration failed! Please check the CMake output above."
+    echo "=========================================================="
+    exit 1
+fi
+

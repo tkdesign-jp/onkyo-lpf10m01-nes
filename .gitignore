@@ -1,0 +1,8 @@
+t373/obj/
+t373/nesemu
+host/obj_shot/
+host/nesemu_shot
+host/menu_shot
+host/shots/
+*.img
+*.zip
