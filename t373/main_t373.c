@@ -16,6 +16,7 @@ char *osd_getromdata(void) { return rom_buffer; }
 extern int t373_menu(const char *dir, const char *def, char *path, int pathn);
 extern int nl_signal(int sig, void (*h)(int));
 extern void _exit(int);
+const char *t373_rom_path;
 static char menu_path[512];    /* 2026-11-29: 置き場 + 「/」+ 名前(最大 255 バイト)が入る大きさにした */
 /* 22:4x: 選ぶ画面の間に止める信号(nes_boot.sh が始め直すとき)が来たら、写真のアプリの画面を戻してから終わる。
    ゲームが始まると osd_init が同じ信号に osd_t373.c の処理を付け直す */
@@ -49,6 +50,7 @@ int main(int argc, char *argv[])
         }
         rom = menu_path;
     }
+    t373_rom_path = rom;    /* 2026-11-29: 記録(dump_t373.c)を ROM と同じ置き場に書くため。記録の機能は 2026-11-30 に外し、今は使っていない */
     int fd = open(rom, O_RDONLY);
     if (fd < 0) { printf("t373: ROM が開けない %s\n", rom); osd_release(); return 1; }
     rom_size = lseek(fd, 0, SEEK_END);

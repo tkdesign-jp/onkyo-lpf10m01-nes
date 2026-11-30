@@ -277,18 +277,59 @@ static void shutdown(void) {}
 static int set_mode(int width, int height) { (void)width; (void)height; return 0; }
 
 /* RGB → VYUY の 1 語(2 画素とも同じ色)。BT.601 の整数の式 */
-static void set_palette(rgb_t *pal)
+/* 2026-11-29 20:2x 本人「亀とかカニが一番怒った時の色がとても薄くて見えにくい」。記録では OSD の面の値は計算どおりだったので、
+   液晶の受け取り方(16〜235 か 0〜255 か)と色の濃さを、コントローラーの Y ボタンで切り替えて本人に選んでもらう。
+   20:21 本人「ピンクではなくて薄い紫に見える」(ピンク 0x25 = RGB 255,117,182)。赤み(V)が弱いか青み(U)が強く出ていると見て、赤寄りの方式を入れた。
+   方式 0: BT.601 の 16〜235(今まで)、1: 0〜255、2: 0〜255・青み 1.5 倍・赤み 1.5 倍、
+   3: 0〜255・青み 1.2 倍・赤み 1.8 倍、4: 16〜235・青み 1.2 倍・赤み 1.8 倍 */
+/* 2026-11-30 06:2x 本人「qbert のタイトルは 1,5 しか映らない。ゲーム中は 3 がいい。マリオブラザーズは 3,5 がいい」。
+   0〜255 の方式(旧 1〜3)だけ Q*bert のタイトルが映らない。理由の見当は 2 つ(推測): ① 液晶への道で 0 と 255 が同期の合図
+   (BT.656 の取っておきの値)として扱われる ② ほとんど真っ黒(0)の画面を信号なしと見なして暗くする。見分けるために組み直した。
+   方式 0: 16〜235・青み 1.2・赤み 1.8(旧 4。両方のゲームで映って良かったので既定)、1: 0〜255・1.5 倍(旧 2)、
+   2: 1 を 1〜254 に収める(① を確かめる)、3: 1 の黒を 16 に上げる(白は 255。② を確かめる)、4: 16〜235・1.5 倍 */
+static const unsigned char cm_full[5] = { 0, 1, 1, 2, 0 };   /* 0: 16〜235、1: 0〜255、2: 16〜255 */
+static const unsigned char cm_u10[5] = { 12, 15, 15, 15, 15 };
+static const unsigned char cm_v10[5] = { 18, 15, 15, 15, 15 };
+static const unsigned char cm_lo[5] = { 0, 0, 1, 0, 0 };       /* 3 つの値の下限 */
+static const unsigned char cm_hi[5] = { 255, 255, 254, 255, 255 };
+static rgb_t pal_src[256];
+static int color_mode;
+#define COLOR_MODES 5
+static int clamp8(int x) { return x < 0 ? 0 : x > 255 ? 255 : x; }
+static void build_palette(void)
 {
     int i;
     for (i = 0; i < 256; i++) {
-        int r = pal[i].r, g = pal[i].g, b = pal[i].b;
-        int y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
-        int u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
-        int v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+        int r = pal_src[i].r, g = pal_src[i].g, b = pal_src[i].b, y, u, v;
+        if (cm_full[color_mode] == 0) {
+            y = ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16;
+            u = ((-38 * r - 74 * g + 112 * b + 128) >> 8) + 128;
+            v = ((112 * r - 94 * g - 18 * b + 128) >> 8) + 128;
+        } else {
+            y = (77 * r + 150 * g + 29 * b + 128) >> 8;
+            u = ((-43 * r - 85 * g + 128 * b + 128) >> 8) + 128;
+            v = ((128 * r - 107 * g - 21 * b + 128) >> 8) + 128;
+        }
+        if (cm_full[color_mode] == 2)
+            y = 16 + y * 239 / 255;
+        u = 128 + (u - 128) * cm_u10[color_mode] / 10;
+        v = 128 + (v - 128) * cm_v10[color_mode] / 10;
+        y = clamp8(y); u = clamp8(u); v = clamp8(v);
+        {
+            int lo = cm_lo[color_mode], hi = cm_hi[color_mode];
+            y = y < lo ? lo : y > hi ? hi : y;
+            u = u < lo ? lo : u > hi ? hi : u;
+            v = v < lo ? lo : v > hi ? hi : v;
+        }
         pal_word[i] = (u32)v | ((u32)y << 8) | ((u32)u << 16) | ((u32)y << 24);
         pal_y[i] = (u8)y; pal_u[i] = (u8)u; pal_v[i] = (u8)v;
     }
     prev_valid = 0;   /* 色が変わったら、次のコマは全部書き直す */
+}
+static void set_palette(rgb_t *pal)
+{
+    memcpy(pal_src, pal, sizeof(pal_src));
+    build_palette();
 }
 
 static void clear(uint8 color) { (void)color; }
@@ -544,6 +585,34 @@ void osd_getinput(void)
         st |= pb;   /* 11:1x: USB のコントローラー(XInput)を本体のボタンに重ねる */
         /* 22:5x 本人「セレクトとスタートを同時押しで戻る」: コントローラーの SELECT(BACK)と START を一緒に 1 秒押し続けたら、
            ゲームを終えて選ぶ画面に戻る(ゲームの中で一瞬だけ両方押す操作と分けるため 1 秒) */
+        /* 2026-11-29 に入れた SELECT で記録(dump_t373.c の nesdump_NN.bin)を書く機能は、2026-11-30 20:57 本人「2」で外した。
+           戻る操作(SELECT+START)で SELECT が先に入ると、本人の知らないうちに記録が書かれていた(推測)。
+           記録の機能(dump_t373.c)はこのリポジトリには入れていない */
+        /* 2026-11-29 20:2x: コントローラーの Y を押すたびに色の変換の方式を 0→1→2→3→4→0 と替える。
+           左右の余白をその方式の黒で塗り直し、左下の余白に「方式の番号 + 1」個の白い四角を出す */
+        {
+            extern unsigned char t373_pad_last[];
+            extern int t373_pad_last_len;
+            static int prev_y;
+            int ybtn = t373_pad_last_len >= 14 && (t373_pad_last[3] & 0x80);
+            if (ybtn && !prev_y) {
+                color_mode = (color_mode + 1) % COLOR_MODES;
+                build_palette();
+                u32 blk = pal_word[0x3F];        /* 0x3F は FCEUX の表で黒(0,0,0) */
+                u32 wht = pal_word[0x30];        /* 0x30 は白 */
+                for (int y = 0; y < SCR_H; y++) {
+                    volatile u32 *r = row(y);
+                    for (int x = 0; x < DST_X / 2; x++) { r[x] = blk; r[SCR_W / 2 - 1 - x] = blk; }
+                }
+                for (int k = 0; k <= color_mode; k++)
+                    for (int y = SCR_H - 48; y < SCR_H - 16; y++) {
+                        volatile u32 *r = row(y) + 8 + k * 12;
+                        for (int x = 0; x < 8; x++) r[x] = wht;
+                    }
+                printf("t373: 色の変換の方式 %d\n", color_mode);
+            }
+            prev_y = ybtn;
+        }
         static u32 combo_since;
         if ((pb & (1u << 2)) && (pb & (1u << 3))) {
             u32 t = ms_now();

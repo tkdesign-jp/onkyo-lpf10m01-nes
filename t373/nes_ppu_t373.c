@@ -120,9 +120,12 @@ void ppu_getcontext(ppu_t *dest_ppu)
    dest_ppu->page[15] = dest_ppu->page[11] - 0x1000;
 }
 
+/* 2026-11-29 フォトフレーム向け: 色の表を FCEUX の既定の表にする(pal_fceux.h)。
+   元は pal_generate() で計算した nes_palette(彩度が低く、赤がピンク・空が薄紫になる)。計算は浮動小数点なので呼ばない */
+#include "pal_fceux.h"
+
 ppu_t *ppu_create(void)
 {
-   static bool pal_generated = false;
    ppu_t *temp;
 
    temp = malloc(sizeof(ppu_t));
@@ -135,13 +138,6 @@ ppu_t *ppu_create(void)
    temp->vromswitch = NULL;
    temp->vram_present = false;
    temp->drawsprites = true;
-
-   /* TODO: probably a better way to do this... */
-   if (false == pal_generated)
-   {
-      pal_generate();
-      pal_generated = true;
-   }
 
    ppu_setdefaultpal(temp);
 
@@ -562,7 +558,7 @@ void ppu_setpal(ppu_t *src_ppu, rgb_t *pal)
 
 void ppu_setdefaultpal(ppu_t *src_ppu)
 {
-   ppu_setpal(src_ppu, nes_palette);
+   ppu_setpal(src_ppu, (rgb_t *) fceux_pal);
 }
 
 void ppu_setlatchfunc(ppulatchfunc_t func)
@@ -926,6 +922,68 @@ typedef struct obj_s
    uint8 x_loc;
 } obj_t;
 
+/* ---- 2026-11-29 フォトフレーム向け: 点滅するスプライトを、描かないコマの分も描く ----
+   本人「カニはいつも 1/4 消えてる」。マリオブラザーズ(1983 年の ROM)はカニの上の段を、1 コマごとに
+   タイル 6C(左のはさみ)と 6D(右のはさみと目)で入れ替えて出す(フレームの記録 nesdump_12〜17 の、描いた絵と 1 コマ後の OAM で確認)。
+   実機は 60 コマ/秒で両方が見える。nesemu は 30 コマ/秒(2 コマに 1 回描く)なので、いつも同じ側だけを描いていた。
+   直し方: 描かないコマの OAM を写しておき、描くコマで、OAM の枠ごとに
+     「前に描いたコマ(2 コマ前)と今のコマが同じタイル・位置もほぼ同じ」かつ「間の描かないコマだけ違うタイル」
+   の枠(1 コマおきに入れ替わる点滅)だけ、描かないコマのスプライトを、今のスプライトの後ろ(空いた画素)に描く。
+   歩く絵の切り替え(A A B B のように 2 コマ以上続く)は条件に当たらないので、古い絵は重ならない。 */
+static uint8 flk_oam[256];      /* 描かなかったコマの OAM */
+static uint8 flk_last[256];     /* 前に描いたコマの OAM */
+static uint8 flk_use[64];       /* この枠の flk_oam を重ねる */
+static int flk_count;           /* 重ねる枠の数(0 なら何もしない) */
+static int flk_have_skip, flk_have_last;
+unsigned t373_flicker_frames, t373_flicker_sprites;
+/* 同じ物かどうかの目安。カニは同じ枠で、左のはさみ(6D)と右のはさみ(6C)を x が 8〜9 画素違う位置で入れ替える
+   (M1 で記録 12 を読み込んで、枠ごとの位置を出して確認)ので、横は 16 画素・縦は 8 画素まで許す */
+static int flk_near(int a, int b, int lim) { int d = a - b; return d >= -lim && d <= lim; }
+static void flk_frame_start(bool draw_flag)
+{
+   int k;
+   if (false == draw_flag)
+   {
+      /* 描かないコマ: OAM を写すだけ */
+      memcpy(flk_oam, ppu.oam, 256);
+      flk_have_skip = 1;
+      flk_count = 0;
+      return;
+   }
+   flk_count = 0;
+   if (flk_have_skip && flk_have_last)
+   {
+      for (k = 0; k < 64; k++)
+      {
+         const uint8 *c = ppu.oam + k * 4, *s = flk_oam + k * 4, *l = flk_last + k * 4;
+         flk_use[k] = 0;
+         if (s[0] >= 239 || c[0] >= 239 || l[0] >= 239)
+            continue;                        /* どれかのコマで画面の外 */
+         if (s[1] == c[1])
+            continue;                        /* 同じタイル(動いただけ) */
+         if (!flk_near(c[0], s[0], 8) || !flk_near(c[3], s[3], 16))
+            continue;                        /* 別の物が同じ枠に入った */
+         /* 次のどちらかなら重ねる:
+            ① 点滅の形(今 = 前に描いた、間だけ違う)
+            ② 間のコマだけ、違うタイルを横に 6 画素以上離れた所に出している(カニは左右のはさみの入れ替えと歩く絵の切り替えが
+               同時に進み、6C 6D 72 73 6C 6D 6F 70 … となるので ① に当たらないことが多い。M1 で記録 12 から確認)。
+               歩く絵の切り替えは同じ位置なので ② に当たらない */
+         if (!(c[1] == l[1]) && flk_near(c[3], s[3], 5))
+            continue;
+         flk_use[k] = 1;
+         flk_count++;
+      }
+      if (flk_count)
+      {
+         t373_flicker_frames++;
+         t373_flicker_sprites += flk_count;
+      }
+   }
+   memcpy(flk_last, ppu.oam, 256);
+   flk_have_last = 1;
+   flk_have_skip = 0;
+}
+
 /* TODO: fetch valid OAM a scanline before, like the Real Thing */
 static void ppu_renderoam(uint8 *vidbuf, int scanline)
 {
@@ -1026,6 +1084,54 @@ static void ppu_renderoam(uint8 *vidbuf, int scanline)
       {
          ppu.stat |= PPU_STATF_MAXSPRITE;
          break;
+      }
+   }
+
+   /* 2026-11-29 フォトフレーム向け: 描かなかったコマの点滅しているスプライトを、空いた画素に重ねる(下の flk_*) */
+   if (flk_count)
+   {
+      int extra = 0;
+      sprite_ptr = (obj_t *) flk_oam;
+      for (sprite_num = 0; sprite_num < 64; sprite_num++, sprite_ptr++)
+      {
+         uint8 *data_ptr;
+         uint32 vram_adr;
+         int y_offset;
+         uint8 tile_index, attrib;
+         uint8 sprite_y;
+
+         if (0 == flk_use[sprite_num])
+            continue;
+         sprite_y = sprite_ptr->y_loc + 1;
+         if ((sprite_y > scanline) || (sprite_y <= (scanline - sprite_height))
+             || (0 == sprite_y) || (sprite_y >= 240))
+            continue;
+         tile_index = sprite_ptr->tile;
+         attrib = sprite_ptr->atr;
+         if (16 == ppu.obj_height)
+            vram_adr = ((tile_index & 1) << 12) | ((tile_index & 0xFE) << 4);
+         else
+            vram_adr = vram_offset + (tile_index << 4);
+         data_ptr = &PPU_MEM(vram_adr);
+         y_offset = scanline - sprite_y;
+         if (y_offset > 7)
+            y_offset += 8;
+         if (attrib & OAMF_VFLIP)
+         {
+            if (16 == ppu.obj_height)
+               y_offset -= 23;
+            else
+               y_offset -= 7;
+            data_ptr -= y_offset;
+         }
+         else
+         {
+            data_ptr += y_offset;
+         }
+         draw_oamtile(buf_ptr + sprite_ptr->x_loc, attrib, data_ptr[0], data_ptr[8],
+                      ppu.palette + 16 + ((attrib & 3) << 2), false);
+         if (++extra == PPU_MAXSPRITE)
+            break;
       }
    }
 
@@ -1234,6 +1340,8 @@ void ppu_scanline(bitmap_t *bmp, int scanline, bool draw_flag)
 {
    if (scanline < 240)
    {
+      if (0 == scanline)
+         flk_frame_start(draw_flag);
       /* Lower the Max Sprite per scanline flag */
       ppu.stat &= ~PPU_STATF_MAXSPRITE;
       ppu_renderscanline(bmp, scanline, draw_flag);

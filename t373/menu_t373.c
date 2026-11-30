@@ -86,12 +86,31 @@ static int is_nes(const char *n)
     /* 「.」で始まる名前は飛ばす(Mac が作る ._xxx.nes。22:28 にカードに ._rom.txt があった) */
     return n[0] != '.' && l > 4 && strcasecmp(n + l - 4, ".nes") == 0;
 }
+/* 2026-11-29 10:4x 本人「ロムを抜いたものがメニューに残る。これも消すようにして」(本人の選択「2-2」):
+   消したはずの ROM が一覧に出た(M1 で消したカードを挿し直した後。電源の入れ直しで消えた。フレームが前の目次を覚えていたと見ている。推測)。
+   並べる前に、実際に開けて頭の 4 バイトが iNES の印「NES」+ 0x1A のものだけを並べる。開けない・印が無いものは数えて記録に出す */
+static int nbad;
+static int rom_ok(const char *dir, const char *name)
+{
+    static char p[600];
+    size_t dl = strlen(dir), nl = strlen(name);
+    if (dl + 1 + nl + 1 > sizeof(p)) return 0;
+    memcpy(p, dir, dl);
+    p[dl] = '/';
+    memcpy(p + dl + 1, name, nl + 1);
+    int fd = open(p, O_RDONLY, 0);
+    if (fd < 0) return 0;
+    unsigned char h[4] = {0, 0, 0, 0};
+    long r = read(fd, h, 4);
+    close(fd);
+    return r == 4 && h[0] == 'N' && h[1] == 'E' && h[2] == 'S' && h[3] == 0x1A;
+}
 static int list_dir(const char *dir)
 {
     static long long buf[512];    /* 4096 バイト、8 の倍数の番地 */
     int fd = open(dir, O_RDONLY, 0);
     if (fd < 0) { printf("t373: 選ぶ画面 置き場 %s を開けない\n", dir); return -1; }
-    ng = 0; nskip = 0;
+    ng = 0; nskip = 0; nbad = 0;
     size_t used = 0;
     for (;;) {
         long n = nl_sc(4219, fd, (long)buf, (long)sizeof(buf), 0);
@@ -101,7 +120,10 @@ static int list_dir(const char *dir)
             unsigned reclen = (unsigned)(e[16] | (e[17] << 8));
             const char *nm = (const char *)e + 19;
             if (reclen == 0) break;
-            if (is_nes(nm)) {
+            if (is_nes(nm) && !rom_ok(dir, nm)) {
+                nbad++;
+                printf("t373: 選ぶ画面 開けないか ROM でないので並べない %s\n", nm);
+            } else if (is_nes(nm)) {
                 size_t l = strlen(nm) + 1;
                 if (ng < MAXG && used + l <= POOLN) {
                     names[ng] = pool + used;
@@ -165,7 +187,7 @@ int t373_menu(const char *dir, const char *def, char *path, int pathn)
     c_title = yuv(0xFF, 0xD0, 0x00);
     c_hint = yuv(0x80, 0x80, 0x80);
     if (list_dir(dir) < 0) return 1;
-    printf("t373: 選ぶ画面 ROM %d 本(置き場 %s、初めの選択 %s)\n", ng, dir, def ? def : "-");
+    printf("t373: 選ぶ画面 ROM %d 本(置き場 %s、初めの選択 %s、開けないか ROM でないので並べなかった %d 本)\n", ng, dir, def ? def : "-", nbad);
     t373_osd_take();
     fill(0, 0, SCR_W, SCR_H, c_bg);
     text((SCR_W - 11 * CELL) / 2, 40, "SELECT GAME", c_title, c_bg);
